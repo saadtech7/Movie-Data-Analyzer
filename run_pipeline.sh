@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# run_pipeline.sh - automated, cron-safe runner for the Movie Data Analyzer.
+#
+# Usage:  ./run_pipeline.sh [path/to/data.csv]
+# Env:    KEEP=7        number of DB backups to keep
+#         LOG_DAYS=30   delete logs older than this many days
+#         PYTHON=python3
+set -Eeuo pipefail
+
+cd "$(dirname "$(readlink -f "$0")")"          # always run from project dir (cron-safe)
+CSV="$(readlink -f "${1:-merged_dataset.csv}")"
+PYTHON="${PYTHON:-python3}"
+KEEP="${KEEP:-7}"
+LOG_DAYS="${LOG_DAYS:-30}"
+TS="$(date +%Y%m%d_%H%M%S)"
+mkdir -p logs backups
+
+# 1. Prevent overlapping runs (cron fires while a previous run is still going)
+exec 9>.pipeline.lock
+flock -n 9 || { echo "[$(date -Is)] another run is in progress, exiting"; exit 1; }
+
+# 2. Send everything to the console AND a timestamped log file
+LOG="logs/run_${TS}.log"
+exec > >(tee -a "$LOG") 2>&1
+log() { echo "[$(date '+%F %T')] $*"; }
+
+# 3. Record success/failure so monitoring can check one file
+trap 'rc=$?; echo "FAILED rc=$rc at $(date -Is)" > logs/last_status; log "FAILED (exit $rc) - see $LOG"; exit $rc' ERR
+
+log "Starting pipeline  csv=$CSV"
+
+# 4. Validate input
+[[ -s "$CSV" ]] || { log "ERROR: $CSV missing or empty"; false; }
+head -n1 "$CSV" | grep -q '^name,year,movie_rated' || { log "ERROR: unexpected CSV header"; false; }
+log "Input OK: $(( $(wc -l < "$CSV") - 1 )) data rows, $(du -h "$CSV" | cut -f1)"
+
+# 5. Make sure Python deps exist; fall back to a local virtualenv if not
+if ! "$PYTHON" -c 'import pandas, matplotlib' 2>/dev/null; then
+  log "Installing dependencies into .venv"
+  "$PYTHON" -m venv .venv
+  .venv/bin/pip install -q -r requirements.txt
+  PYTHON=.venv/bin/python
+fi
+
+# 6. Back up the previous database, then prune old backups
+if [[ -f movies.db ]]; then
+  cp movies.db "backups/movies_${TS}.db"
+  log "Backed up previous DB -> backups/movies_${TS}.db"
+fi
+ls -1t backups/movies_*.db 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm --
+find logs -name 'run_*.log' -mtime +"$LOG_DAYS" -delete
+
+# 7. Run the Python + SQL pipeline
+"$PYTHON" movie_analyzer.py "$CSV"
+
+# 8. Post-run sanity check with the sqlite3 CLI
+if command -v sqlite3 >/dev/null; then
+  n=$(sqlite3 movies.db 'SELECT COUNT(*) FROM movies;')
+  [[ "$n" -gt 0 ]] || { log "ERROR: movies table is empty"; false; }
+  log "Verified: movies.db contains $n movies"
+fi
+
+echo "OK $(date -Is)" > logs/last_status
+log "Done. Log: $LOG"

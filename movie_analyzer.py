@@ -1,0 +1,267 @@
+"""
+Movie Data Analyzer  (Python + SQL mini project)
+
+Pipeline
+  1. Load the CSV with pandas
+  2. Clean it (dedupe, parse runtime/date, split genres, fix 'Null' ratings)
+  3. Analyze it in pandas (top genres, ratings, decades) and save charts
+  4. Store it in SQLite (normalized: movies / genres / movie_genres)
+  5. Run the SQL queries in queries.sql and print the results
+
+Run:  python movie_analyzer.py [path/to/merged_dataset.csv]
+"""
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import pandas as pd
+
+HERE = Path(__file__).parent
+CSV_PATH = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "merged_dataset.csv"
+DB_PATH = HERE / "movies.db"
+CLEAN_CSV = HERE / "cleaned_movies.csv"
+SQL_PATH = HERE / "queries.sql"
+CHART_DIR = HERE / "charts"
+
+pd.set_option("display.width", 200)
+pd.set_option("display.max_columns", 30)
+
+
+# --------------------------------------------------------------------------
+# 1 + 2. LOAD & CLEAN
+# --------------------------------------------------------------------------
+def parse_runtime(text: str):
+    """'2h 28min' -> 148 ; '95min' -> 95 ; '3h' -> 180"""
+    h = re.search(r"(\d+)\s*h", text)
+    m = re.search(r"(\d+)\s*min", text)
+    if not (h or m):
+        return None
+    return (int(h.group(1)) * 60 if h else 0) + (int(m.group(1)) if m else 0)
+
+
+def parse_release(text: str):
+    """'16 July 2010 (USA)' -> (Timestamp('2010-07-16'), 'USA').
+    Also handles partial dates such as 'September 1954 (USA)'."""
+    m = re.match(r"^(.*?)\s*\((.*)\)\s*$", text)
+    date_part, country = (m.group(1), m.group(2)) if m else (text, None)
+    return pd.to_datetime(date_part, errors="coerce"), country
+
+
+def load_and_clean(path: Path) -> pd.DataFrame:
+    df = pd.read_csv(path)
+    report = {"raw_rows": len(df)}
+
+    # tidy text columns
+    for col in ["name", "movie_rated", "run_length", "genres", "release_date"]:
+        df[col] = df[col].astype(str).str.strip()
+
+    # the string 'Null' is really a missing value
+    df["movie_rated"] = df["movie_rated"].replace({"Null": "Unknown", "nan": "Unknown"})
+
+    # numeric features
+    df["runtime_min"] = df["run_length"].map(parse_runtime)
+    parsed = df["release_date"].map(parse_release)
+    df["release_dt"] = parsed.map(lambda t: t[0])
+    df["release_country"] = parsed.map(lambda t: t[1])
+    df["decade"] = (df["year"] // 10) * 10
+
+    # genres: 'Action; Adventure; Sci-Fi; ' -> ['Action', 'Adventure', 'Sci-Fi']
+    df["genre_list"] = df["genres"].map(
+        lambda s: [g.strip() for g in s.split(";") if g.strip()]
+    )
+    df["n_genres"] = df["genre_list"].map(len)
+
+    # De-duplicate on (name, year). The merged file contains the same movie
+    # scraped twice with slightly different rater counts / genre lists, so keep
+    # the most complete record: most genres first, then most raters.
+    df = df.sort_values(["n_genres", "num_raters"], ascending=False)
+    df = df.drop_duplicates(subset=["name", "year"], keep="first")
+    report["after_dedupe"] = len(df)
+
+    # sanity filters
+    df = df[df["rating"].between(1, 10) & (df["num_raters"] > 0)]
+    df = df.sort_values("num_raters", ascending=False).reset_index(drop=True)
+    df.insert(0, "movie_id", df.index + 1)
+    report["clean_rows"] = len(df)
+
+    print("=== CLEANING REPORT ===")
+    print(f"raw rows            : {report['raw_rows']}")
+    print(f"duplicates removed  : {report['raw_rows'] - report['after_dedupe']}")
+    print(f"clean rows          : {report['clean_rows']}")
+    print(f"unparsed runtimes   : {df['runtime_min'].isna().sum()}")
+    print(f"unparsed dates      : {df['release_dt'].isna().sum()}\n")
+    return df
+
+
+# --------------------------------------------------------------------------
+# 3. PANDAS ANALYSIS
+# --------------------------------------------------------------------------
+def analyze(df: pd.DataFrame) -> None:
+    CHART_DIR.mkdir(exist_ok=True)
+
+    # one row per (movie, genre)
+    g = df.explode("genre_list").rename(columns={"genre_list": "genre"})
+
+    genre_stats = (
+        g.groupby("genre")
+        .agg(movies=("movie_id", "count"), avg_rating=("rating", "mean"),
+             total_raters=("num_raters", "sum"))
+        .round({"avg_rating": 2})
+        .sort_values("movies", ascending=False)
+    )
+    print("=== TOP 10 GENRES BY NUMBER OF MOVIES ===")
+    print(genre_stats.head(10), "\n")
+
+    print("=== TOP 10 GENRES BY AVG RATING (min 15 movies) ===")
+    print(genre_stats[genre_stats.movies >= 15]
+          .sort_values("avg_rating", ascending=False).head(10), "\n")
+
+    # Weighted rating (IMDb-style Bayesian average) so a 9.0 from 500 votes
+    # does not outrank an 8.8 from 2 million votes.
+    C = df["rating"].mean()
+    m = df["num_raters"].quantile(0.75)
+    df["weighted_rating"] = (
+        df["num_raters"] / (df["num_raters"] + m) * df["rating"]
+        + m / (df["num_raters"] + m) * C
+    ).round(3)
+
+    print("=== TOP 10 MOVIES BY WEIGHTED RATING ===")
+    print(df.nlargest(10, "weighted_rating")[
+        ["name", "year", "rating", "num_raters", "weighted_rating"]], "\n")
+
+    print("=== RATING BY MPAA CLASSIFICATION ===")
+    print(df.groupby("movie_rated")
+            .agg(movies=("movie_id", "count"), avg_rating=("rating", "mean"))
+            .round(2).sort_values("movies", ascending=False).head(6), "\n")
+
+    print("=== AVERAGE RATING & RUNTIME BY DECADE ===")
+    print(df.groupby("decade")
+            .agg(movies=("movie_id", "count"), avg_rating=("rating", "mean"),
+                 avg_runtime=("runtime_min", "mean")).round(2), "\n")
+
+    print("=== CORRELATIONS ===")
+    print(df[["rating", "num_raters", "num_reviews", "runtime_min"]].corr().round(2), "\n")
+
+    # ---- charts -----------------------------------------------------------
+    top = genre_stats.head(10).iloc[::-1]
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.barh(top.index, top.movies, color="#4C72B0")
+    ax.set(title="Top 10 genres by number of movies", xlabel="Movies")
+    fig.tight_layout(); fig.savefig(CHART_DIR / "top_genres.png", dpi=150); plt.close(fig)
+
+    rated = genre_stats[genre_stats.movies >= 15].sort_values("avg_rating").tail(12)
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.barh(rated.index, rated.avg_rating, color="#55A868")
+    ax.set(title="Average rating by genre (genres with 15+ movies)",
+           xlabel="Average rating", xlim=(rated.avg_rating.min() - 0.3, rated.avg_rating.max() + 0.2))
+    fig.tight_layout(); fig.savefig(CHART_DIR / "genre_ratings.png", dpi=150); plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.hist(df["rating"], bins=25, color="#C44E52", edgecolor="white")
+    ax.set(title="Distribution of ratings", xlabel="Rating", ylabel="Movies")
+    fig.tight_layout(); fig.savefig(CHART_DIR / "rating_distribution.png", dpi=150); plt.close(fig)
+
+    dec = df.groupby("decade")["rating"].mean()
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.plot(dec.index, dec.values, marker="o", color="#8172B2")
+    ax.set(title="Average rating by decade", xlabel="Decade", ylabel="Avg rating")
+    fig.tight_layout(); fig.savefig(CHART_DIR / "rating_by_decade.png", dpi=150); plt.close(fig)
+    print(f"Charts saved to {CHART_DIR}/\n")
+
+
+# --------------------------------------------------------------------------
+# 4. SQLITE STORAGE
+# --------------------------------------------------------------------------
+SCHEMA = """
+DROP TABLE IF EXISTS movie_genres;
+DROP TABLE IF EXISTS genres;
+DROP TABLE IF EXISTS movies;
+
+CREATE TABLE movies (
+    movie_id        INTEGER PRIMARY KEY,
+    name            TEXT    NOT NULL,
+    year            INTEGER NOT NULL,
+    decade          INTEGER NOT NULL,
+    mpaa_rating     TEXT,
+    runtime_min     INTEGER,
+    release_date    TEXT,            -- ISO yyyy-mm-dd (NULL if only month/year known)
+    release_country TEXT,
+    rating          REAL    NOT NULL CHECK (rating BETWEEN 1 AND 10),
+    num_raters      INTEGER NOT NULL,
+    num_reviews     INTEGER NOT NULL,
+    weighted_rating REAL,
+    UNIQUE (name, year)
+);
+
+CREATE TABLE genres (
+    genre_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    genre    TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE movie_genres (
+    movie_id INTEGER NOT NULL REFERENCES movies(movie_id),
+    genre_id INTEGER NOT NULL REFERENCES genres(genre_id),
+    PRIMARY KEY (movie_id, genre_id)
+);
+
+CREATE INDEX idx_movies_year   ON movies(year);
+CREATE INDEX idx_movies_rating ON movies(rating);
+CREATE INDEX idx_mg_genre      ON movie_genres(genre_id);
+"""
+
+
+def store_in_sqlite(df: pd.DataFrame) -> None:
+    movies = pd.DataFrame({
+        "movie_id": df["movie_id"],
+        "name": df["name"],
+        "year": df["year"],
+        "decade": df["decade"],
+        "mpaa_rating": df["movie_rated"],
+        "runtime_min": df["runtime_min"].astype("Int64"),
+        "release_date": df["release_dt"].dt.strftime("%Y-%m-%d"),
+        "release_country": df["release_country"],
+        "rating": df["rating"],
+        "num_raters": df["num_raters"],
+        "num_reviews": df["num_reviews"],
+        "weighted_rating": df["weighted_rating"],
+    })
+
+    genre_names = sorted({g for lst in df["genre_list"] for g in lst})
+    genres = pd.DataFrame({"genre_id": range(1, len(genre_names) + 1), "genre": genre_names})
+    gid = dict(zip(genres.genre, genres.genre_id))
+    movie_genres = pd.DataFrame(
+        [(mid, gid[g]) for mid, lst in zip(df.movie_id, df.genre_list) for g in lst],
+        columns=["movie_id", "genre_id"],
+    )
+
+    with sqlite3.connect(DB_PATH) as con:
+        con.executescript(SCHEMA)
+        movies.to_sql("movies", con, if_exists="append", index=False)
+        genres.to_sql("genres", con, if_exists="append", index=False)
+        movie_genres.to_sql("movie_genres", con, if_exists="append", index=False)
+    print(f"=== SQLITE ===\nSaved {DB_PATH.name}: {len(movies)} movies, "
+          f"{len(genres)} genres, {len(movie_genres)} movie-genre links\n")
+
+
+# --------------------------------------------------------------------------
+# 5. RUN SQL QUERIES FROM queries.sql
+# --------------------------------------------------------------------------
+def run_queries() -> None:
+    text = SQL_PATH.read_text()
+    blocks = re.split(r"^-- name:\s*(.+)$", text, flags=re.M)[1:]
+    with sqlite3.connect(DB_PATH) as con:
+        for title, sql in zip(blocks[0::2], blocks[1::2]):
+            print(f"--- SQL: {title.strip()} ---")
+            print(pd.read_sql_query(sql.strip().rstrip(";"), con).to_string(index=False), "\n")
+
+
+if __name__ == "__main__":
+    data = load_and_clean(CSV_PATH)
+    analyze(data)
+    data.drop(columns=["genre_list"]).to_csv(CLEAN_CSV, index=False)
+    store_in_sqlite(data)
+    run_queries()
