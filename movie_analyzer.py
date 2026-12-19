@@ -8,7 +8,8 @@ Pipeline
   4. Store it in SQLite (normalized: movies / genres / movie_genres)
   5. Run the SQL queries in queries.sql and print the results
 
-Run:  python movie_analyzer.py [path/to/data.csv]   (auto-detects merged_dataset*.csv)
+Run:  python movie_analyzer.py [path/to/data.csv]   (default: data/merged_dataset.csv)
+Outputs go to output/ (movies.db, cleaned_movies.csv, charts/). Dashboard: streamlit run dashboard.py
 """
 import os
 import re
@@ -22,31 +23,33 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 
-HERE = Path(__file__).parent
+HERE = Path(__file__).resolve().parent
+DATA_DIR = HERE / "data"        # input CSV lives here
+OUT_DIR = HERE / "output"       # database, cleaned CSV and charts are written here
 
 
 def find_csv() -> Path:
-    """CSV to load: argv[1] > $MOVIE_CSV > merged_dataset.csv > merged_dataset_1.csv
-    > any merged_dataset*.csv in this folder."""
+    """CSV to load: argv[1] > $MOVIE_CSV > data/merged_dataset*.csv > merged_dataset*.csv next to this script."""
     if len(sys.argv) > 1:
         return Path(sys.argv[1])
     if os.environ.get("MOVIE_CSV"):
         return Path(os.environ["MOVIE_CSV"])
-    for name in ("merged_dataset.csv", "merged_dataset_1.csv"):
-        if (HERE / name).is_file():
-            return HERE / name
-    matches = sorted(HERE.glob("merged_dataset*.csv"))
-    if matches:
-        return matches[0]
-    sys.exit("ERROR: no input CSV found. Put merged_dataset.csv next to this script "
+    for folder in (DATA_DIR, HERE):
+        exact = folder / "merged_dataset.csv"
+        if exact.is_file():
+            return exact
+        matches = sorted(folder.glob("merged_dataset*.csv"))
+        if matches:
+            return matches[0]
+    sys.exit("ERROR: no input CSV found. Put merged_dataset.csv in the data/ folder "
              "or run: python movie_analyzer.py path/to/file.csv")
 
 
 CSV_PATH = find_csv()
-DB_PATH = HERE / "movies.db"
-CLEAN_CSV = HERE / "cleaned_movies.csv"
+DB_PATH = OUT_DIR / "movies.db"
+CLEAN_CSV = OUT_DIR / "cleaned_movies.csv"
 SQL_PATH = HERE / "queries.sql"
-CHART_DIR = HERE / "charts"
+CHART_DIR = OUT_DIR / "charts"
 
 pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", 30)
@@ -157,7 +160,7 @@ def load_and_clean(path: Path) -> pd.DataFrame:
 # 3. PANDAS ANALYSIS
 # --------------------------------------------------------------------------
 def analyze(df: pd.DataFrame) -> None:
-    CHART_DIR.mkdir(exist_ok=True)
+    CHART_DIR.mkdir(parents=True, exist_ok=True)
 
     # one row per (movie, genre)
     g = df.explode("genre_list").rename(columns={"genre_list": "genre"})
@@ -329,6 +332,7 @@ def run_queries() -> None:
 
 
 if __name__ == "__main__":
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
     data = load_and_clean(CSV_PATH)
     analyze(data)
     save_csv(data.drop(columns=["genre_list"]), CLEAN_CSV)

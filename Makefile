@@ -1,7 +1,8 @@
-.PHONY: run explore cron cron-remove status clean
-
-run:            ## run the full pipeline
+run:            ## run the full pipeline (clean -> analyze -> SQLite -> SQL)
 	./run_pipeline.sh
+
+dashboard:      ## open the Streamlit dashboard
+	streamlit run dashboard.py
 
 explore:        ## inspect data with Linux tools + sqlite3 CLI
 	./explore.sh
@@ -16,4 +17,6 @@ status:         ## last run status + latest log tail
 	@cat logs/last_status; tail -n 5 $$(ls -t logs/run_*.log | head -1)
 
 clean:          ## remove generated outputs (keeps the source CSV)
-	rm -rf movies.db cleaned_movies.csv charts logs backups .pipeline.lock
+	rm -rf output logs backups .pipeline.lock
+
+.PHONY: run dashboard explore cron cron-remove status clean

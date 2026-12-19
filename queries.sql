@@ -1,5 +1,9 @@
 -- Each query starts with a "-- name:" line; movie_analyzer.py runs them in order.
--- You can also run them manually:  sqlite3 movies.db < queries.sql
+-- You can also run them manually:  sqlite3 output/movies.db < queries.sql
+--
+-- weighted_rating is an IMDb-style Bayesian average (computed in movie_analyzer.py).
+-- It pulls ratings backed by few votes toward the overall mean, so a 9.0 from 500 votes
+-- no longer outranks an 8.8 from 2 million votes. Raw `rating` is still shown for reference.
 
 -- name: 1. Top 10 genres by number of movies (with average rating)
 SELECT g.genre,
@@ -24,11 +28,10 @@ HAVING COUNT(*) >= 15
 ORDER BY avg_rating DESC
 LIMIT 10;
 
--- name: 3. Top 10 highest-rated movies (min 100,000 raters)
-SELECT name, year, rating, num_raters
+-- name: 3. Top 10 movies by weighted rating (fair to vote counts)
+SELECT name, year, rating, num_raters, weighted_rating
 FROM movies
-WHERE num_raters >= 100000
-ORDER BY rating DESC, num_raters DESC
+ORDER BY weighted_rating DESC
 LIMIT 10;
 
 -- name: 4. Movies per decade with average rating and runtime
@@ -40,19 +43,18 @@ FROM movies
 GROUP BY decade
 ORDER BY decade;
 
--- name: 5. Best-rated movie in each genre (window function)
-SELECT genre, name, year, rating
+-- name: 5. Best movie in each genre by weighted rating (window function)
+SELECT genre, name, year, rating, weighted_rating
 FROM (
-    SELECT g.genre, m.name, m.year, m.rating,
+    SELECT g.genre, m.name, m.year, m.rating, m.weighted_rating,
            ROW_NUMBER() OVER (PARTITION BY g.genre
-                              ORDER BY m.rating DESC, m.num_raters DESC) AS rn
+                              ORDER BY m.weighted_rating DESC) AS rn
     FROM movie_genres mg
     JOIN genres g ON g.genre_id = mg.genre_id
     JOIN movies m ON m.movie_id = mg.movie_id
-    WHERE m.num_raters >= 50000
-)
+) AS ranked
 WHERE rn = 1
-ORDER BY rating DESC
+ORDER BY weighted_rating DESC
 LIMIT 10;
 
 -- name: 6. Average rating by MPAA classification
@@ -82,4 +84,11 @@ LIMIT 8;
 SELECT name, year, runtime_min, rating
 FROM movies
 ORDER BY runtime_min DESC
+LIMIT 8;
+
+-- name: 9. Hidden gems: rated 8.0+ but fewer than 200,000 raters
+SELECT name, year, rating, num_raters, weighted_rating
+FROM movies
+WHERE rating >= 8.0 AND num_raters < 200000
+ORDER BY weighted_rating DESC
 LIMIT 8;

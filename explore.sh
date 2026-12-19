@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # explore.sh - inspect the dataset and database using plain Linux tools.
-# Usage: ./explore.sh [file.csv]   (auto-detects merged_dataset*.csv)
+# Usage: ./explore.sh [file.csv]   (default: data/merged_dataset.csv)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 CSV="${1:-${MOVIE_CSV:-}}"
 if [[ -z "$CSV" ]]; then
-  for f in merged_dataset.csv merged_dataset_1.csv; do [[ -s $f ]] && { CSV=$f; break; }; done
-  [[ -z "$CSV" ]] && CSV="$(ls -1 merged_dataset*.csv 2>/dev/null | head -n1 || true)"
+  for f in data/merged_dataset.csv merged_dataset.csv; do [[ -s $f ]] && { CSV=$f; break; }; done
+  [[ -z "$CSV" ]] && CSV="$(ls -1 data/merged_dataset*.csv merged_dataset*.csv 2>/dev/null | head -n1 || true)"
 fi
 [[ -s "$CSV" ]] || { echo "No CSV found. Usage: ./explore.sh [file.csv]"; exit 1; }
-DB=movies.db
+DB=output/movies.db
 hr() { printf '\n=== %s ===\n' "$*"; }
 
 hr "File basics: size, line count, header"
@@ -55,5 +55,5 @@ if [[ -f "$DB" ]] && command -v sqlite3 >/dev/null; then
 fi
 
 hr "Project artifacts"
-ls -lh movies.db cleaned_movies.csv charts/ 2>/dev/null
+ls -lh output/ output/charts/ 2>/dev/null
 [[ -f logs/last_status ]] && { hr "Last pipeline status"; cat logs/last_status; }
