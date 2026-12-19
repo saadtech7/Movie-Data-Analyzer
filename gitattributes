@@ -1,0 +1,8 @@
+# Keep Unix line endings so the shell scripts work on Linux/WSL/Git Bash
+*.sh       text eol=lf
+*.py       text eol=lf
+*.sql      text eol=lf
+Makefile   text eol=lf
+*.md       text
+*.png      binary
+*.db       binary

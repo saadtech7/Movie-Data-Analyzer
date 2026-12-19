@@ -98,9 +98,11 @@ def parse_runtime(text: str):
 
 def parse_release(text: str):
     """'16 July 2010 (USA)' -> (Timestamp('2010-07-16'), 'USA').
-    Also handles partial dates such as 'September 1954 (USA)'."""
+    Partial dates such as 'September 1954 (USA)' give (NaT, 'USA') rather than a made-up day."""
     m = re.match(r"^(.*?)\s*\((.*)\)\s*$", text)
     date_part, country = (m.group(1), m.group(2)) if m else (text, None)
+    if not re.match(r"^\d{1,2}\s", date_part):      # month/year only -> no exact day known
+        return pd.NaT, country
     return pd.to_datetime(date_part, errors="coerce"), country
 
 
@@ -147,7 +149,7 @@ def load_and_clean(path: Path) -> pd.DataFrame:
     print(f"duplicates removed  : {report['raw_rows'] - report['after_dedupe']}")
     print(f"clean rows          : {report['clean_rows']}")
     print(f"unparsed runtimes   : {df['runtime_min'].isna().sum()}")
-    print(f"unparsed dates      : {df['release_dt'].isna().sum()}\n")
+    print(f"month-only dates    : {df['release_dt'].isna().sum()}  (stored as NULL)\n")
     return df
 
 
@@ -219,10 +221,17 @@ def analyze(df: pd.DataFrame) -> None:
     ax.set(title="Distribution of ratings", xlabel="Rating", ylabel="Movies")
     fig.tight_layout(); save_chart(fig, CHART_DIR / "rating_distribution.png")
 
-    dec = df.groupby("decade")["rating"].mean()
+    # Only decades with 10+ movies: 1910s (1 film) and 2020s (2 films) would distort the trend.
+    dec = df.groupby("decade")["rating"].agg(["mean", "count"])
+    dec = dec[dec["count"] >= 10]
     fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.plot(dec.index, dec.values, marker="o", color="#8172B2")
-    ax.set(title="Average rating by decade", xlabel="Decade", ylabel="Avg rating")
+    ax.plot(dec.index, dec["mean"], marker="o", color="#8172B2")
+    for x, row in dec.iterrows():
+        ax.annotate(f"n={int(row['count'])}", (x, row["mean"]), textcoords="offset points",
+                    xytext=(0, 8), ha="center", fontsize=7, color="#555555")
+    ax.set(title="Average rating by decade (decades with 10+ movies)",
+           xlabel="Decade", ylabel="Avg rating")
+    ax.margins(y=0.15)                                  # room for the n= labels
     fig.tight_layout(); save_chart(fig, CHART_DIR / "rating_by_decade.png")
     print(f"Charts saved to {CHART_DIR}/\n")
 
@@ -242,7 +251,7 @@ CREATE TABLE movies (
     decade          INTEGER NOT NULL,
     mpaa_rating     TEXT,
     runtime_min     INTEGER,
-    release_date    TEXT,            -- ISO yyyy-mm-dd (NULL if only month/year known)
+    release_date    TEXT,            -- ISO yyyy-mm-dd (NULL when only month/year is known)
     release_country TEXT,
     rating          REAL    NOT NULL CHECK (rating BETWEEN 1 AND 10),
     num_raters      INTEGER NOT NULL,

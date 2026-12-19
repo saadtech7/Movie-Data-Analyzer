@@ -21,7 +21,7 @@ sqlite3 movies.db < queries.sql     # or run the SQL by hand
 1. Trimmed text, turned the string `"Null"` MPAA rating into `Unknown`
 2. Removed **437 duplicate (name, year) rows** (1500 -> 1063), keeping the most complete record
 3. `run_length` "2h 28min" -> `runtime_min` 148
-4. `release_date` "16 July 2010 (USA)" -> ISO date + `release_country`
+4. `release_date` "16 July 2010 (USA)" -> ISO date + `release_country` (month-only dates become NULL, not a fake day)
 5. `genres` "Action; Adventure; Sci-Fi;" -> list, then normalized into a many-to-many table
 6. Added `decade` and an IMDb-style `weighted_rating`
 
@@ -32,6 +32,11 @@ movies(movie_id PK, name, year, decade, mpaa_rating, runtime_min, release_date,
 genres(genre_id PK, genre)
 movie_genres(movie_id FK, genre_id FK)      -- one row per movie/genre pair
 ```
+
+## Notes
+- The decade chart only shows decades with 10+ movies (the 1910s and 2020s have 1-2 films and would distort the trend).
+- Keep the file names exactly as listed above (no `_1` suffixes): the scripts look for `queries.sql` and `movie_analyzer.py` by name.
+- Shell scripts need LF line endings; `.gitattributes` enforces this. If you see `$'\r': command not found`, run `sed -i 's/\r$//' *.sh Makefile`.
 
 ## Ideas to extend
 - Swap SQLite for PostgreSQL (`pandas.to_sql` with a SQLAlchemy engine works the same way)
