@@ -8,8 +8,9 @@ Pipeline
   4. Store it in SQLite (normalized: movies / genres / movie_genres)
   5. Run the SQL queries in queries.sql and print the results
 
-Run:  python movie_analyzer.py [path/to/merged_dataset.csv]
+Run:  python movie_analyzer.py [path/to/data.csv]   (auto-detects merged_dataset*.csv)
 """
+import os
 import re
 import sqlite3
 import sys
@@ -21,7 +22,26 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 HERE = Path(__file__).parent
-CSV_PATH = Path(sys.argv[1]) if len(sys.argv) > 1 else HERE / "merged_dataset.csv"
+
+
+def find_csv() -> Path:
+    """CSV to load: argv[1] > $MOVIE_CSV > merged_dataset.csv > merged_dataset_1.csv
+    > any merged_dataset*.csv in this folder."""
+    if len(sys.argv) > 1:
+        return Path(sys.argv[1])
+    if os.environ.get("MOVIE_CSV"):
+        return Path(os.environ["MOVIE_CSV"])
+    for name in ("merged_dataset.csv", "merged_dataset_1.csv"):
+        if (HERE / name).is_file():
+            return HERE / name
+    matches = sorted(HERE.glob("merged_dataset*.csv"))
+    if matches:
+        return matches[0]
+    sys.exit("ERROR: no input CSV found. Put merged_dataset.csv next to this script "
+             "or run: python movie_analyzer.py path/to/file.csv")
+
+
+CSV_PATH = find_csv()
 DB_PATH = HERE / "movies.db"
 CLEAN_CSV = HERE / "cleaned_movies.csv"
 SQL_PATH = HERE / "queries.sql"
@@ -52,6 +72,7 @@ def parse_release(text: str):
 
 
 def load_and_clean(path: Path) -> pd.DataFrame:
+    print(f"Loading {path}")
     df = pd.read_csv(path)
     report = {"raw_rows": len(df)}
 

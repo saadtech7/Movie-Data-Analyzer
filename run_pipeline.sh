@@ -1,14 +1,24 @@
 #!/usr/bin/env bash
 # run_pipeline.sh - automated, cron-safe runner for the Movie Data Analyzer.
 #
-# Usage:  ./run_pipeline.sh [path/to/data.csv]
+# Usage:  ./run_pipeline.sh [path/to/data.csv]   (auto-detects merged_dataset*.csv)
 # Env:    KEEP=7        number of DB backups to keep
 #         LOG_DAYS=30   delete logs older than this many days
 #         PYTHON=python3
 set -Eeuo pipefail
 
 cd "$(dirname "$(readlink -f "$0")")"          # always run from project dir (cron-safe)
-CSV="$(readlink -f "${1:-merged_dataset.csv}")"
+
+# CSV: argument > $MOVIE_CSV > merged_dataset.csv > merged_dataset_1.csv > any merged_dataset*.csv
+pick_csv() {
+  local f
+  for f in "${1:-}" "${MOVIE_CSV:-}" merged_dataset.csv merged_dataset_1.csv; do
+    [[ -n "$f" && -s "$f" ]] && { readlink -f "$f"; return; }
+  done
+  f="$(ls -1 merged_dataset*.csv 2>/dev/null | head -n1 || true)"
+  [[ -n "$f" ]] && readlink -f "$f" || readlink -f "${1:-merged_dataset.csv}"
+}
+CSV="$(pick_csv "${1:-}")"
 PYTHON="${PYTHON:-python3}"
 KEEP="${KEEP:-7}"
 LOG_DAYS="${LOG_DAYS:-30}"
@@ -47,7 +57,7 @@ if [[ -f movies.db ]]; then
   cp movies.db "backups/movies_${TS}.db"
   log "Backed up previous DB -> backups/movies_${TS}.db"
 fi
-ls -1t backups/movies_*.db 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r rm --
+{ ls -1t backups/movies_*.db 2>/dev/null || true; } | tail -n +$((KEEP + 1)) | xargs -r rm --   # '|| true': no backups yet on first run
 find logs -name 'run_*.log' -mtime +"$LOG_DAYS" -delete
 
 # 7. Run the Python + SQL pipeline

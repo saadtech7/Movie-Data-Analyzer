@@ -1,9 +1,14 @@
 #!/usr/bin/env bash
 # explore.sh - inspect the dataset and database using plain Linux tools.
-# Usage: ./explore.sh            (runs every section)
+# Usage: ./explore.sh [file.csv]   (auto-detects merged_dataset*.csv)
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-CSV=merged_dataset.csv
+CSV="${1:-${MOVIE_CSV:-}}"
+if [[ -z "$CSV" ]]; then
+  for f in merged_dataset.csv merged_dataset_1.csv; do [[ -s $f ]] && { CSV=$f; break; }; done
+  [[ -z "$CSV" ]] && CSV="$(ls -1 merged_dataset*.csv 2>/dev/null | head -n1 || true)"
+fi
+[[ -s "$CSV" ]] || { echo "No CSV found. Usage: ./explore.sh [file.csv]"; exit 1; }
 DB=movies.db
 hr() { printf '\n=== %s ===\n' "$*"; }
 

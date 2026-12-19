@@ -3,7 +3,8 @@
 ## Run it
 ```bash
 pip install pandas matplotlib
-python movie_analyzer.py            # uses merged_dataset.csv in this folder
+python movie_analyzer.py            # auto-detects merged_dataset.csv / merged_dataset_1.csv
+python movie_analyzer.py my.csv     # or pass any CSV with the same columns
 sqlite3 movies.db < queries.sql     # or run the SQL by hand
 ```
 
