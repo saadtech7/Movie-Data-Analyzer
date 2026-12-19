@@ -14,6 +14,7 @@ import os
 import re
 import sqlite3
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import matplotlib
@@ -50,6 +51,38 @@ CHART_DIR = HERE / "charts"
 pd.set_option("display.width", 200)
 pd.set_option("display.max_columns", 30)
 
+
+
+# --------------------------------------------------------------------------
+# SAFE FILE WRITING  (Windows locks files that are open in Excel / a viewer)
+# --------------------------------------------------------------------------
+def _fallback_name(path: Path) -> Path:
+    return path.with_name(f"{path.stem}_{datetime.now():%Y%m%d_%H%M%S}{path.suffix}")
+
+
+def save_csv(df: pd.DataFrame, path: Path) -> Path:
+    """Write a CSV; if the target is locked, save a timestamped copy instead of crashing."""
+    try:
+        df.to_csv(path, index=False)
+        return path
+    except PermissionError:
+        alt = _fallback_name(path)
+        df.to_csv(alt, index=False)
+        print(f"WARNING: {path.name} is locked (open in Excel/VS Code?). "
+              f"Saved to {alt.name} instead. Close the file to overwrite it next run.")
+        return alt
+
+
+def save_chart(fig, path: Path) -> None:
+    """Save a chart PNG; fall back to a timestamped name if the image is open in a viewer."""
+    try:
+        fig.savefig(path, dpi=150)
+    except PermissionError:
+        alt = _fallback_name(path)
+        fig.savefig(alt, dpi=150)
+        print(f"WARNING: {path.name} is locked. Saved to {alt.name} instead.")
+    finally:
+        plt.close(fig)
 
 # --------------------------------------------------------------------------
 # 1 + 2. LOAD & CLEAN
@@ -172,25 +205,25 @@ def analyze(df: pd.DataFrame) -> None:
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.barh(top.index, top.movies, color="#4C72B0")
     ax.set(title="Top 10 genres by number of movies", xlabel="Movies")
-    fig.tight_layout(); fig.savefig(CHART_DIR / "top_genres.png", dpi=150); plt.close(fig)
+    fig.tight_layout(); save_chart(fig, CHART_DIR / "top_genres.png")
 
     rated = genre_stats[genre_stats.movies >= 15].sort_values("avg_rating").tail(12)
     fig, ax = plt.subplots(figsize=(8, 5))
     ax.barh(rated.index, rated.avg_rating, color="#55A868")
     ax.set(title="Average rating by genre (genres with 15+ movies)",
            xlabel="Average rating", xlim=(rated.avg_rating.min() - 0.3, rated.avg_rating.max() + 0.2))
-    fig.tight_layout(); fig.savefig(CHART_DIR / "genre_ratings.png", dpi=150); plt.close(fig)
+    fig.tight_layout(); save_chart(fig, CHART_DIR / "genre_ratings.png")
 
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ax.hist(df["rating"], bins=25, color="#C44E52", edgecolor="white")
     ax.set(title="Distribution of ratings", xlabel="Rating", ylabel="Movies")
-    fig.tight_layout(); fig.savefig(CHART_DIR / "rating_distribution.png", dpi=150); plt.close(fig)
+    fig.tight_layout(); save_chart(fig, CHART_DIR / "rating_distribution.png")
 
     dec = df.groupby("decade")["rating"].mean()
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ax.plot(dec.index, dec.values, marker="o", color="#8172B2")
     ax.set(title="Average rating by decade", xlabel="Decade", ylabel="Avg rating")
-    fig.tight_layout(); fig.savefig(CHART_DIR / "rating_by_decade.png", dpi=150); plt.close(fig)
+    fig.tight_layout(); save_chart(fig, CHART_DIR / "rating_by_decade.png")
     print(f"Charts saved to {CHART_DIR}/\n")
 
 
@@ -259,11 +292,17 @@ def store_in_sqlite(df: pd.DataFrame) -> None:
         columns=["movie_id", "genre_id"],
     )
 
-    with sqlite3.connect(DB_PATH) as con:
+    try:
+        con = sqlite3.connect(DB_PATH)
         con.executescript(SCHEMA)
+    except (sqlite3.OperationalError, PermissionError) as exc:
+        sys.exit(f"ERROR: cannot write {DB_PATH.name} ({exc}). "
+                 "Close it in DB Browser / other tools and run again.")
+    with con:
         movies.to_sql("movies", con, if_exists="append", index=False)
         genres.to_sql("genres", con, if_exists="append", index=False)
         movie_genres.to_sql("movie_genres", con, if_exists="append", index=False)
+    con.close()                      # release the file handle (matters on Windows)
     print(f"=== SQLITE ===\nSaved {DB_PATH.name}: {len(movies)} movies, "
           f"{len(genres)} genres, {len(movie_genres)} movie-genre links\n")
 
@@ -283,6 +322,6 @@ def run_queries() -> None:
 if __name__ == "__main__":
     data = load_and_clean(CSV_PATH)
     analyze(data)
-    data.drop(columns=["genre_list"]).to_csv(CLEAN_CSV, index=False)
+    save_csv(data.drop(columns=["genre_list"]), CLEAN_CSV)
     store_in_sqlite(data)
     run_queries()
