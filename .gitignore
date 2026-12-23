@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+logs/
+backups/
+.venv/
+__pycache__/
+.pipeline.lock
+# timestamped fallback copies created when a file is locked (Excel etc.)
+output/**/*_20[0-9][0-9][0-9][0-9][0-9][0-9]_*
