@@ -158,8 +158,12 @@ with tab_genre:
 # --------------------------------------------------------------------------
 with tab_decade:
     st.subheader("Average rating by decade")
-    min_dec = st.number_input("Minimum movies per decade", 1, 100, 10,
+    c1, c2 = st.columns(2)
+    min_dec = c1.number_input("Minimum movies per decade", 1, 100, 10,
                               help="Decades with only a few movies give unreliable averages.")
+    show_top = c2.checkbox("Also show only the most-voted movies of each decade", value=True,
+                           help="A fairer comparison: the same number of movies from every decade.")
+    top_n = c2.slider("How many most-voted movies per decade", 5, 30, 13, disabled=not show_top)
     ds = f.groupby("decade").agg(movies=("movie_id", "count"),
                                  avg_rating=("rating", "mean"),
                                  avg_runtime=("runtime_min", "mean")).reset_index()
@@ -167,14 +171,23 @@ with tab_decade:
     if ds.empty:
         st.info("No decade has enough movies under the current filters.")
     else:
-        base = alt.Chart(ds).encode(x=alt.X("decade:O", title="Decade"))
-        line = base.mark_line(point=True, color="#8172B2").encode(
+        series = ds[["decade", "avg_rating"]].assign(series="All movies in the selection")
+        if show_top:
+            tops = f.sort_values("num_raters", ascending=False).groupby("decade").head(top_n)
+            tm = tops.groupby("decade")["rating"].mean().rename("avg_rating").reset_index()
+            tm = tm[tm.decade.isin(ds.decade)].assign(series=f"{top_n} most-voted per decade")
+            series = pd.concat([series, tm], ignore_index=True)
+        line = alt.Chart(series).mark_line(point=True).encode(
+            x=alt.X("decade:O", title="Decade"),
             y=alt.Y("avg_rating:Q", title="Average rating", scale=alt.Scale(zero=False)),
-            tooltip=["decade", "movies", alt.Tooltip("avg_rating:Q", format=".2f"),
-                     alt.Tooltip("avg_runtime:Q", format=".0f", title="avg runtime (min)")])
-        labels = base.mark_text(dy=-12, fontSize=11).encode(y="avg_rating:Q", text="movies:Q")
+            color=alt.Color("series:N", title=None, legend=alt.Legend(orient="bottom")),
+            tooltip=["series", "decade", alt.Tooltip("avg_rating:Q", format=".2f")])
+        labels = alt.Chart(ds).mark_text(dy=14, fontSize=10, color="gray").encode(
+            x="decade:O", y="avg_rating:Q", text=alt.Text("movies:Q", format="d"))
         st.altair_chart(line + labels, width="stretch")
-        st.caption("Numbers above the points are how many movies are in that decade.")
+        st.caption("Gray numbers under the purple line are how many movies are in that decade. "
+                   "Early decades hold few, well-known movies, while recent decades also hold many ordinary ones, "
+                   "so the drop in the overall average may reflect who is in the dataset rather than movies getting worse.")
 
 # --------------------------------------------------------------------------
 # Votes vs rating

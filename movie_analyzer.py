@@ -45,7 +45,6 @@ def find_csv() -> Path:
              "or run: python movie_analyzer.py path/to/file.csv")
 
 
-CSV_PATH = find_csv()
 DB_PATH = OUT_DIR / "movies.db"
 CLEAN_CSV = OUT_DIR / "cleaned_movies.csv"
 SQL_PATH = HERE / "queries.sql"
@@ -156,6 +155,23 @@ def load_and_clean(path: Path) -> pd.DataFrame:
     return df
 
 
+def add_weighted_rating(df: pd.DataFrame, quantile: float = 0.75) -> pd.DataFrame:
+    """Add an IMDb-style weighted (Bayesian) rating, in place.
+
+    A rating backed by few votes is pulled toward the overall mean, so a 9.0 from 500 votes
+    does not outrank an 8.8 from 2 million votes.
+        weighted = v/(v+m) * rating + m/(v+m) * mean_rating
+    where v = the movie's votes and m = the vote count at the given quantile.
+    """
+    C = df["rating"].mean()
+    m = df["num_raters"].quantile(quantile)
+    df["weighted_rating"] = (
+        df["num_raters"] / (df["num_raters"] + m) * df["rating"]
+        + m / (df["num_raters"] + m) * C
+    ).round(3)
+    return df
+
+
 # --------------------------------------------------------------------------
 # 3. PANDAS ANALYSIS
 # --------------------------------------------------------------------------
@@ -179,14 +195,7 @@ def analyze(df: pd.DataFrame) -> None:
     print(genre_stats[genre_stats.movies >= 15]
           .sort_values("avg_rating", ascending=False).head(10), "\n")
 
-    # Weighted rating (IMDb-style Bayesian average) so a 9.0 from 500 votes
-    # does not outrank an 8.8 from 2 million votes.
-    C = df["rating"].mean()
-    m = df["num_raters"].quantile(0.75)
-    df["weighted_rating"] = (
-        df["num_raters"] / (df["num_raters"] + m) * df["rating"]
-        + m / (df["num_raters"] + m) * C
-    ).round(3)
+    add_weighted_rating(df)
 
     print("=== TOP 10 MOVIES BY WEIGHTED RATING ===")
     print(df.nlargest(10, "weighted_rating")[
@@ -322,18 +331,26 @@ def store_in_sqlite(df: pd.DataFrame) -> None:
 # --------------------------------------------------------------------------
 # 5. RUN SQL QUERIES FROM queries.sql
 # --------------------------------------------------------------------------
-def run_queries() -> None:
-    text = SQL_PATH.read_text()
+def read_named_queries(path: Path = None) -> dict:
+    """Parse queries.sql into {name: sql}. Each query starts with a '-- name:' comment line."""
+    text = (path or SQL_PATH).read_text()
     blocks = re.split(r"^-- name:\s*(.+)$", text, flags=re.M)[1:]
-    with sqlite3.connect(DB_PATH) as con:
-        for title, sql in zip(blocks[0::2], blocks[1::2]):
-            print(f"--- SQL: {title.strip()} ---")
-            print(pd.read_sql_query(sql.strip().rstrip(";"), con).to_string(index=False), "\n")
+    return {title.strip(): sql.strip().rstrip(";") for title, sql in zip(blocks[0::2], blocks[1::2])}
+
+
+def run_queries() -> None:
+    con = sqlite3.connect(DB_PATH)
+    try:
+        for title, sql in read_named_queries().items():
+            print(f"--- SQL: {title} ---")
+            print(pd.read_sql_query(sql, con).to_string(index=False), "\n")
+    finally:
+        con.close()
 
 
 if __name__ == "__main__":
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    data = load_and_clean(CSV_PATH)
+    data = load_and_clean(find_csv())
     analyze(data)
     save_csv(data.drop(columns=["genre_list"]), CLEAN_CSV)
     store_in_sqlite(data)
